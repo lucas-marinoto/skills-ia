@@ -1,0 +1,256 @@
+{
+  "title": "<SERVICE> — Service Overview (SRE)",
+  "description": "Service overview seguindo Four Golden Signals + USE (JVM + Fargate) + RED (dependências). Gerado pela skill Datadog SRE.\n\nSubstituir placeholders antes de aplicar:\n  <SERVICE>      → DD_SERVICE da app\n  <FRAMEWORK>    → namespace APM (servlet|spring.handler|netty|http) — ver references/metrics-java-jvm.md\n  <CLIENT_NS>    → namespace do client HTTP outbound (spring.web.client|http.client|...)",
+  "layout_type": "ordered",
+  "reflow_type": "auto",
+  "template_variables": [
+    {
+      "name": "env",
+      "prefix": "env",
+      "available_values": ["prod", "stg", "dev"],
+      "default": "prod"
+    },
+    {
+      "name": "service",
+      "prefix": "service",
+      "default": "<SERVICE>"
+    },
+    {
+      "name": "version",
+      "prefix": "version",
+      "default": "*"
+    }
+  ],
+  "widgets": [
+    {
+      "definition": {
+        "type": "group",
+        "title": "[Golden Signals] Visão de saúde do serviço",
+        "background_color": "vivid_blue",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "[Golden: Errors] Error rate (%) — último 5m",
+              "requests": [{
+                "formulas": [{"formula": "errs / hits * 100"}],
+                "queries": [
+                  {"name": "errs", "data_source": "metrics", "query": "sum:trace.<FRAMEWORK>.request.errors{$env,$service,$version}.as_count()"},
+                  {"name": "hits", "data_source": "metrics", "query": "sum:trace.<FRAMEWORK>.request.hits{$env,$service,$version}.as_count()"}
+                ],
+                "conditional_formats": [
+                  {"comparator": ">", "value": 1, "palette": "white_on_red"},
+                  {"comparator": ">", "value": 0.5, "palette": "white_on_yellow"},
+                  {"comparator": "<=", "value": 0.5, "palette": "white_on_green"}
+                ]
+              }],
+              "precision": 2
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[Golden: Latency] Request duration p50 / p95 / p99",
+              "requests": [
+                {"q": "p50:trace.<FRAMEWORK>.request.duration{$env,$service,$version}", "display_type": "line"},
+                {"q": "p95:trace.<FRAMEWORK>.request.duration{$env,$service,$version}", "display_type": "line"},
+                {"q": "p99:trace.<FRAMEWORK>.request.duration{$env,$service,$version}", "display_type": "line"}
+              ],
+              "yaxis": {"scale": "linear"},
+              "markers": [
+                {"value": "y = 1", "display_type": "error dashed", "label": "SLO p99 < 1s"}
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[Golden: Traffic] Throughput (req/s)",
+              "requests": [
+                {"q": "sum:trace.<FRAMEWORK>.request.hits{$env,$service,$version}.as_rate()", "display_type": "area"}
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[Golden: Traffic] Anomaly em throughput",
+              "requests": [
+                {"q": "anomalies(sum:trace.<FRAMEWORK>.request.hits{$env,$service,$version}.as_rate(), 'agile', 3, direction='both')", "display_type": "line"}
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "[USE] JVM — Heap, GC, Threads",
+        "background_color": "vivid_yellow",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[USE: Utilization] Heap usage % (used / max)",
+              "requests": [{
+                "formulas": [{"formula": "used / max * 100"}],
+                "queries": [
+                  {"name": "used", "data_source": "metrics", "query": "avg:jvm.heap_memory{$env,$service}"},
+                  {"name": "max",  "data_source": "metrics", "query": "avg:jvm.heap_memory_max{$env,$service}"}
+                ]
+              }],
+              "markers": [
+                {"value": "y = 85", "display_type": "error dashed", "label": "85% — pressão de GC"},
+                {"value": "y = 75", "display_type": "warning dashed"}
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[USE: Saturation] GC time — major collection (% do tempo)",
+              "requests": [
+                {"q": "avg:jvm.gc.major_collection_time{$env,$service}.as_rate() * 100", "display_type": "bars"}
+              ],
+              "markers": [{"value": "y = 10", "display_type": "error dashed", "label": "10% — problema sério"}]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[USE: Utilization] Thread count",
+              "requests": [
+                {"q": "avg:jvm.thread_count{$env,$service}", "display_type": "line"},
+                {"q": "avg:jvm.thread_count.daemon{$env,$service}", "display_type": "line"}
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[USE: Utilization] CPU do processo JVM",
+              "requests": [
+                {"q": "avg:jvm.cpu_load.process{$env,$service} * 100", "display_type": "line"}
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "[USE] Fargate task — Container",
+        "background_color": "vivid_orange",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[USE: Utilization] CPU % (container.cpu.usage / limit)",
+              "requests": [{
+                "formulas": [{"formula": "used / lim * 100"}],
+                "queries": [
+                  {"name": "used", "data_source": "metrics", "query": "avg:container.cpu.usage{$env,$service}"},
+                  {"name": "lim",  "data_source": "metrics", "query": "avg:container.cpu.limit{$env,$service}"}
+                ]
+              }],
+              "markers": [{"value": "y = 80", "display_type": "warning dashed"}]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[USE: Saturation] CPU throttling (cgroup)",
+              "requests": [{"q": "avg:container.cpu.throttled{$env,$service}.as_rate()", "display_type": "bars"}]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[USE: Utilization] Memory working_set / limit",
+              "requests": [{
+                "formulas": [{"formula": "ws / lim * 100"}],
+                "queries": [
+                  {"name": "ws",  "data_source": "metrics", "query": "avg:container.memory.working_set{$env,$service}"},
+                  {"name": "lim", "data_source": "metrics", "query": "avg:container.memory.limit{$env,$service}"}
+                ]
+              }],
+              "markers": [{"value": "y = 80", "display_type": "warning dashed"}]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[USE: Saturation] Running vs Desired tasks",
+              "requests": [
+                {"q": "avg:aws.ecs.service.running{$env,$service}", "display_type": "line"},
+                {"q": "avg:aws.ecs.service.desired{$env,$service}", "display_type": "line"},
+                {"q": "avg:aws.ecs.service.pending{$env,$service}", "display_type": "bars"}
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "[RED] Dependências externas (peer.service)",
+        "background_color": "vivid_purple",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "toplist",
+              "title": "[RED: Rate] Top dependências por chamadas/s",
+              "requests": [{"q": "top(sum:trace.<CLIENT_NS>.hits{$env,$service}.as_rate() by {peer.service}, 10, 'mean', 'desc')"}]
+            }
+          },
+          {
+            "definition": {
+              "type": "toplist",
+              "title": "[RED: Errors] Top dependências por error rate (%)",
+              "requests": [{"q": "top(sum:trace.<CLIENT_NS>.errors{$env,$service}.as_count() by {peer.service} / sum:trace.<CLIENT_NS>.hits{$env,$service}.as_count() by {peer.service} * 100, 10, 'mean', 'desc')"}]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[RED: Duration] p95 latency por dependência",
+              "requests": [{"q": "p95:trace.<CLIENT_NS>.duration{$env,$service} by {peer.service}", "display_type": "line"}]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "[RED] Queries SQL — p95 duration por resource",
+              "requests": [{"q": "p95:trace.jdbc.statement.duration{$env,$service} by {resource_name}", "display_type": "line"}]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "Deploys & eventos",
+        "background_color": "vivid_green",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "event_stream",
+              "title": "Deploys recentes",
+              "query": "tags:deployment service:$service.value env:$env.value",
+              "event_size": "s"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

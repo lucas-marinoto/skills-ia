@@ -1,0 +1,30 @@
+{
+  "name": "[<SEV>][<ENV>][<SERVICE>] <DESCRIÇÃO CURTA> (<FRAMEWORK>: <SIGNAL>)",
+  "type": "query alert",
+  "query": "<DATADOG_QUERY_AQUI>",
+  "message": "## Sintoma\n<o que está acontecendo>\n\n## Impacto\n<o que o usuário final percebe>\n\n## Triage\n1. Dashboard: https://app.<DD_SITE>/dashboard/<ID>\n2. Deploys recentes: https://app.<DD_SITE>/event/explorer?query=tags%3Adeployment+service%3A<SERVICE>\n3. Logs com erro: https://app.<DD_SITE>/logs?query=service%3A<SERVICE>+status%3Aerror\n\n## Runbook\n<LINK_INTERNO>\n\n## Donos\n@<TEAM>\n\n{{#is_alert}}🚨 ALERTA{{/is_alert}}\n{{#is_recovery}}✅ RECUPERADO{{/is_recovery}}\n\n@<CANAL_NOTIFICACAO>",
+  "tags": [
+    "env:<ENV>",
+    "service:<SERVICE>",
+    "team:<TEAM>",
+    "severity:<SEV>",
+    "signal:<golden-errors|golden-latency|golden-traffic|golden-saturation|red-rate|red-errors|red-duration|use-utilization|use-saturation|use-errors>"
+  ],
+  "priority": 1,
+  "options": {
+    "thresholds": {
+      "critical": 0,
+      "warning": 0
+    },
+    "notify_audit": true,
+    "notify_no_data": true,
+    "no_data_timeframe": 20,
+    "renotify_interval": 60,
+    "evaluation_delay": 60,
+    "new_host_delay": 300,
+    "require_full_window": false,
+    "include_tags": true,
+    "escalation_message": "Ainda não resolvido — escalando.",
+    "timeout_h": 0
+  }
+}
