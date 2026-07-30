@@ -1,0 +1,45 @@
+schema_version: 1
+
+application:
+  name: hello-ecs
+  app_directory: app
+  infra_directory: infra
+  container_port: 8080
+
+aws:
+  region: us-east-1
+  ecr_repository: hello-ecs
+  terraform:
+    state_key_prefix: applications/hello-ecs
+
+observability:
+  datadog:
+    site: datadoghq.com
+
+# Nenhum valor abaixo é secreto. As roles devem confiar no subject OIDC do
+# GitHub Environment correspondente: repo:OWNER/REPO:environment:<environment>.
+environments:
+  dev:
+    branch: develop
+    account_id: "111111111111"
+    terraform_state_bucket: replace-me-terraform-state-dev
+    publisher_role_arn: arn:aws:iam::111111111111:role/github-hello-ecs-ecr-dev
+    deploy_role_arn: arn:aws:iam::111111111111:role/github-hello-ecs-terraform-dev
+    datadog_api_key_secret_arn: arn:aws:secretsmanager:us-east-1:111111111111:secret:replace-me-dev
+    desired_count: 1
+  hml:
+    branch: release
+    account_id: "222222222222"
+    terraform_state_bucket: replace-me-terraform-state-hml
+    publisher_role_arn: arn:aws:iam::222222222222:role/github-hello-ecs-ecr-hml
+    deploy_role_arn: arn:aws:iam::222222222222:role/github-hello-ecs-terraform-hml
+    datadog_api_key_secret_arn: arn:aws:secretsmanager:us-east-1:222222222222:secret:replace-me-hml
+    desired_count: 1
+  prod:
+    branch: main
+    account_id: "333333333333"
+    terraform_state_bucket: replace-me-terraform-state-prod
+    publisher_role_arn: arn:aws:iam::333333333333:role/github-hello-ecs-ecr-prod
+    deploy_role_arn: arn:aws:iam::333333333333:role/github-hello-ecs-terraform-prod
+    datadog_api_key_secret_arn: arn:aws:secretsmanager:us-east-1:333333333333:secret:replace-me-prod
+    desired_count: 2
