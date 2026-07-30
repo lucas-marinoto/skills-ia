@@ -1,0 +1,89 @@
+name: Application pipeline
+
+on:
+  pull_request:
+    branches: [develop, release, main]
+    paths:
+      - "app/**"
+      - "infra/**"
+      - ".config_popes.yaml"
+      - ".github/workflows/**"
+      - "scripts/**"
+      - ".releaserc.json"
+      - "package.json"
+      - "shared-workflows-repo/**"
+  push:
+    branches: [develop, release, main]
+    paths:
+      - "app/**"
+      - "infra/**"
+      - ".config_popes.yaml"
+      - ".github/workflows/**"
+      - "scripts/**"
+      - ".releaserc.json"
+      - "package.json"
+      - "shared-workflows-repo/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  context:
+    name: Resolve environment
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.resolve.outputs.environment }}
+    steps:
+      - id: resolve
+        name: Map branch to environment
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          case "${REF_NAME}" in
+            develop) environment=dev ;;
+            release) environment=hml ;;
+            main) environment=prod ;;
+            *) environment=ci ;;
+          esac
+          echo "environment=${environment}" >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI
+    uses: ./.github/workflows/reusable-ci.yml
+    with:
+      app-directory: app
+      java-version: "17"
+      gradle-version: "8.14"
+      config-file: .config_popes.yaml
+    permissions:
+      contents: read
+
+  release:
+    name: Semantic release and image
+    needs: [context, ci]
+    if: github.event_name == 'push' && needs.context.outputs.environment != 'ci'
+    uses: ./.github/workflows/reusable-release.yml
+    with:
+      environment: ${{ needs.context.outputs.environment }}
+      app-directory: app
+      config-file: .config_popes.yaml
+    permissions:
+      contents: write
+      id-token: write
+
+  deploy:
+    name: Terraform deploy
+    needs: [context, release]
+    if: needs.release.outputs.released == 'true'
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      environment: ${{ needs.context.outputs.environment }}
+      image-tag: ${{ needs.release.outputs.image-tag }}
+      config-file: .config_popes.yaml
+    permissions:
+      contents: read
+      id-token: write

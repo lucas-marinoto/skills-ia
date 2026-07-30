@@ -1,0 +1,16 @@
+{
+  "branches": [
+    { "name": "develop", "channel": "dev", "prerelease": "dev" },
+    { "name": "release", "channel": "rc", "prerelease": "rc" },
+    "main"
+  ],
+  "tagFormat": "v${version}",
+  "plugins": [
+    ["@semantic-release/commit-analyzer", { "preset": "conventionalcommits" }],
+    ["@semantic-release/release-notes-generator", { "preset": "conventionalcommits" }],
+    ["@semantic-release/exec", {
+      "prepareCmd": "./scripts/publish-image.sh ${nextRelease.version}"
+    }],
+    "@semantic-release/github"
+  ]
+}

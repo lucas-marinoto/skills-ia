@@ -1,0 +1,129 @@
+name: Reusable CI
+
+on:
+  workflow_call:
+    inputs:
+      app-directory:
+        required: false
+        type: string
+        default: app
+      java-version:
+        required: false
+        type: string
+        default: "17"
+      gradle-version:
+        required: false
+        type: string
+        default: "8.14"
+      config-file:
+        required: false
+        type: string
+        default: .config_popes.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  validate-config:
+    name: Validate pipeline configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate YAML and required keys
+        shell: bash
+        env:
+          CONFIG_FILE: ${{ inputs.config-file }}
+        run: |
+          set -euo pipefail
+          ruby -ryaml -e '
+            c = YAML.safe_load_file(ENV.fetch("CONFIG_FILE"), aliases: false)
+            required = [
+              %w[application name], %w[application app_directory],
+              %w[application infra_directory], %w[aws region],
+              %w[aws ecr_repository], %w[aws terraform state_key_prefix]
+            ]
+            required.each do |path|
+              value = path.reduce(c) { |memo, key| memo.is_a?(Hash) ? memo[key] : nil }
+              abort("Missing configuration: #{path.join(".")}") if value.nil? || value.to_s.empty?
+            end
+            %w[dev hml prod].each do |env|
+              abort("Missing environment: #{env}") unless c.dig("environments", env)
+              %w[account_id terraform_state_bucket publisher_role_arn deploy_role_arn datadog_api_key_secret_arn desired_count].each do |key|
+                value = c.dig("environments", env, key)
+                abort("Missing configuration: environments.#{env}.#{key}") if value.nil? || value.to_s.empty?
+              end
+            end
+          '
+
+  terraform-validate:
+    name: Terraform validate (${{ matrix.directory }})
+    needs: validate-config
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [infra, infra/bootstrap/platform]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.12.2"
+          terraform_wrapper: false
+      - name: Check canonical formatting
+        working-directory: ${{ matrix.directory }}
+        run: terraform fmt -check -diff -recursive
+      - name: Initialize providers and modules
+        working-directory: ${{ matrix.directory }}
+        run: terraform init -backend=false -input=false
+      - name: Validate configuration
+        working-directory: ${{ matrix.directory }}
+        run: terraform validate
+
+  build-test:
+    name: Build and test Java 17
+    needs: validate-config
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-directory }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ inputs.gradle-version }}
+      - name: Compile, test and package
+        run: gradle --no-daemon --stacktrace clean test build
+      - name: Upload JAR and test reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: java-build-${{ github.sha }}
+          path: |
+            ${{ inputs.app-directory }}/build/libs/*.jar
+            ${{ inputs.app-directory }}/build/reports/tests/test/**
+          if-no-files-found: error
+          retention-days: 5
+
+  docker-build:
+    name: Validate Docker image
+    needs: build-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image without publishing
+        env:
+          APP_DIRECTORY: ${{ inputs.app-directory }}
+        run: |
+          set -euo pipefail
+          docker build \
+            --pull \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "local/hello-ecs:${GITHUB_SHA}" \
+            "${APP_DIRECTORY}"

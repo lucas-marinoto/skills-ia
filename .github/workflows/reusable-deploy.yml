@@ -1,0 +1,159 @@
+name: Reusable Terraform deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      image-tag:
+        required: true
+        type: string
+      config-file:
+        required: false
+        type: string
+        default: .config_popes.yaml
+      deployment-reason:
+        required: false
+        type: string
+        default: delivery
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  terraform:
+    name: Deploy ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: config
+        name: Read Terraform and AWS configuration
+        shell: bash
+        env:
+          CONFIG_FILE: ${{ inputs.config-file }}
+          DEPLOY_ENV: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          ruby -ryaml -e '
+            c = YAML.safe_load_file(ENV.fetch("CONFIG_FILE"), aliases: false)
+            env = ENV.fetch("DEPLOY_ENV")
+            values = {
+              "region" => c.dig("aws", "region"),
+              "repository" => c.dig("aws", "ecr_repository"),
+              "role_arn" => c.dig("environments", env, "deploy_role_arn"),
+              "account_id" => c.dig("environments", env, "account_id"),
+              "infra_dir" => c.dig("application", "infra_directory"),
+              "state_bucket" => c.dig("environments", env, "terraform_state_bucket"),
+              "state_prefix" => c.dig("aws", "terraform", "state_key_prefix"),
+              "dd_site" => c.dig("observability", "datadog", "site"),
+              "dd_secret_arn" => c.dig("environments", env, "datadog_api_key_secret_arn"),
+              "desired_count" => c.dig("environments", env, "desired_count")
+            }
+            values.each { |k,v| abort("Missing #{k} for #{env}") if v.nil? || v.to_s.empty? }
+            File.open(ENV.fetch("GITHUB_OUTPUT"), "a") { |f| values.each { |k,v| f.puts("#{k}=#{v}") } }
+          '
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ steps.config.outputs.role_arn }}
+          aws-region: ${{ steps.config.outputs.region }}
+          role-session-name: gha-terraform-${{ github.run_id }}
+
+      - name: Verify target AWS account
+        shell: bash
+        env:
+          EXPECTED_ACCOUNT_ID: ${{ steps.config.outputs.account_id }}
+        run: |
+          set -euo pipefail
+          actual_account_id="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$actual_account_id" == "$EXPECTED_ACCOUNT_ID" ]] || {
+            echo "OIDC role assumed account $actual_account_id, expected $EXPECTED_ACCOUNT_ID" >&2
+            exit 1
+          }
+
+      - name: Verify immutable image exists
+        shell: bash
+        env:
+          ECR_REPOSITORY: ${{ steps.config.outputs.repository }}
+          IMAGE_TAG: ${{ inputs.image-tag }}
+        run: |
+          set -euo pipefail
+          aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$IMAGE_TAG" \
+            --query 'imageDetails[0].imageDigest' \
+            --output text
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.12.2"
+          terraform_wrapper: false
+
+      - name: Terraform format check
+        working-directory: ${{ steps.config.outputs.infra_dir }}
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init
+        working-directory: ${{ steps.config.outputs.infra_dir }}
+        env:
+          TF_IN_AUTOMATION: "true"
+        run: |
+          set -euo pipefail
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=${{ steps.config.outputs.state_bucket }}" \
+            -backend-config="key=${{ steps.config.outputs.state_prefix }}/${{ inputs.environment }}/terraform.tfstate" \
+            -backend-config="region=${{ steps.config.outputs.region }}" \
+            -backend-config="use_lockfile=true" \
+            -backend-config="encrypt=true"
+
+      - name: Terraform validate
+        working-directory: ${{ steps.config.outputs.infra_dir }}
+        run: terraform validate
+
+      - name: Terraform plan
+        working-directory: ${{ steps.config.outputs.infra_dir }}
+        env:
+          TF_IN_AUTOMATION: "true"
+          TF_VAR_environment: ${{ inputs.environment }}
+          TF_VAR_image_tag: ${{ inputs.image-tag }}
+          TF_VAR_datadog_site: ${{ steps.config.outputs.dd_site }}
+          TF_VAR_datadog_api_key_secret_arn: ${{ steps.config.outputs.dd_secret_arn }}
+          TF_VAR_desired_count: ${{ steps.config.outputs.desired_count }}
+          TF_VAR_deployment_reason: ${{ inputs.deployment-reason }}
+        run: |
+          terraform plan -input=false -lock-timeout=5m \
+            -var-file="environments/${{ inputs.environment }}.tfvars" \
+            -out=tfplan
+
+      - name: Terraform apply saved plan
+        working-directory: ${{ steps.config.outputs.infra_dir }}
+        env:
+          TF_IN_AUTOMATION: "true"
+        run: terraform apply -input=false -lock-timeout=5m -auto-approve tfplan
+
+      - name: Verify application health
+        working-directory: ${{ steps.config.outputs.infra_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="$(terraform output -raw application_url)/health"
+          for attempt in $(seq 1 18); do
+            if curl --fail --silent --show-error --max-time 10 "$url"; then
+              echo
+              echo "Deployment healthy: $url"
+              exit 0
+            fi
+            echo "Health check attempt $attempt/18 failed"
+            sleep 10
+          done
+          echo "Application did not become healthy: $url" >&2
+          exit 1

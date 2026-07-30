@@ -1,0 +1,131 @@
+name: Reusable semantic release
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      app-directory:
+        required: false
+        type: string
+        default: app
+      config-file:
+        required: false
+        type: string
+        default: .config_popes.yaml
+    outputs:
+      released:
+        description: Whether semantic-release produced a release
+        value: ${{ jobs.release.outputs.released }}
+      image-tag:
+        description: Immutable Docker tag
+        value: ${{ jobs.release.outputs.image-tag }}
+      image-uri:
+        description: ECR image URI
+        value: ${{ jobs.release.outputs.image-uri }}
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    name: Release ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: release-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    outputs:
+      released: ${{ steps.metadata.outputs.released }}
+      image-tag: ${{ steps.metadata.outputs.image_tag }}
+      image-uri: ${{ steps.metadata.outputs.image_uri }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - id: config
+        name: Read environment configuration
+        shell: bash
+        env:
+          CONFIG_FILE: ${{ inputs.config-file }}
+          DEPLOY_ENV: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          ruby -ryaml -e '
+            c = YAML.safe_load_file(ENV.fetch("CONFIG_FILE"), aliases: false)
+            env = ENV.fetch("DEPLOY_ENV")
+            values = {
+              "region" => c.dig("aws", "region"),
+              "repository" => c.dig("aws", "ecr_repository"),
+              "role_arn" => c.dig("environments", env, "publisher_role_arn"),
+              "account_id" => c.dig("environments", env, "account_id")
+            }
+            values.each { |k,v| abort("Missing #{k} for #{env}") if v.nil? || v.to_s.empty? }
+            File.open(ENV.fetch("GITHUB_OUTPUT"), "a") { |f| values.each { |k,v| f.puts("#{k}=#{v}") } }
+          '
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ steps.config.outputs.role_arn }}
+          aws-region: ${{ steps.config.outputs.region }}
+          role-session-name: gha-ecr-${{ github.run_id }}
+
+      - name: Verify target AWS account and ECR repository
+        shell: bash
+        env:
+          EXPECTED_ACCOUNT_ID: ${{ steps.config.outputs.account_id }}
+          ECR_REPOSITORY: ${{ steps.config.outputs.repository }}
+        run: |
+          set -euo pipefail
+          actual_account_id="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$actual_account_id" == "$EXPECTED_ACCOUNT_ID" ]] || {
+            echo "OIDC role assumed account $actual_account_id, expected $EXPECTED_ACCOUNT_ID" >&2
+            exit 1
+          }
+          aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" >/dev/null || {
+            echo "ECR repository '$ECR_REPOSITORY' does not exist. Apply infra/bootstrap/platform first." >&2
+            exit 1
+          }
+
+      - id: ecr
+        name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install pinned release toolchain
+        run: npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+
+      - name: Run semantic-release and publish image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ steps.config.outputs.repository }}
+          APP_DIRECTORY: ${{ inputs.app-directory }}
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+        run: npx semantic-release
+
+      - id: metadata
+        name: Export release metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f release-metadata.json ]]; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+            echo "image_tag=$(jq -r .image_tag release-metadata.json)" >> "$GITHUB_OUTPUT"
+            echo "image_uri=$(jq -r .image_uri release-metadata.json)" >> "$GITHUB_OUTPUT"
+            cat release-metadata.json
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+            echo "image_tag=" >> "$GITHUB_OUTPUT"
+            echo "image_uri=" >> "$GITHUB_OUTPUT"
+            echo "No releasable Conventional Commit was found."
+          fi

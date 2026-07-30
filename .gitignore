@@ -1,0 +1,13 @@
+.gradle/
+build/
+app/build/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+release-metadata.json
+release-version.txt
+.idea/
+.vscode/
+.DS_Store
