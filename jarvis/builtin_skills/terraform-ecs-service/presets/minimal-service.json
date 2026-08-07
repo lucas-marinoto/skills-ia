@@ -1,0 +1,50 @@
+{
+  "module": {
+    "source": "git::ssh://git@github.com/your-org/terraform-aws-ecs-service.git",
+    "ref": "v1.0.0",
+    "call_name": "ecs_service",
+    "input_map": {
+      "service_name": "name",
+      "cluster_arn": "cluster_arn",
+      "task_definition_arn": "task_definition_arn",
+      "desired_count": "desired_count",
+      "target_group_arn": "target_group_arn",
+      "min_capacity": "autoscaling_min_capacity",
+      "max_capacity": "autoscaling_max_capacity"
+    },
+    "output_map": {
+      "service_name": "service_name",
+      "service_arn": "service_arn"
+    }
+  },
+  "defaults": {
+    "launch_type": "FARGATE",
+    "desired_count": 2,
+    "min_capacity": 2,
+    "max_capacity": 6,
+    "deployment_minimum_healthy_percent": 100,
+    "deployment_maximum_percent": 200
+  },
+  "conventions": {
+    "terraform_directory": "infra",
+    "split_files": true,
+    "variable_style": "typed-with-descriptions",
+    "tags": {
+      "managed_by": "terraform"
+    }
+  },
+  "features": {
+    "task_definition": true,
+    "ecs_service": true,
+    "target_group": false,
+    "step_scaling": false,
+    "scheduled_actions": false
+  },
+  "ownership": {
+    "task_definition": "module",
+    "ecs_service": "module",
+    "target_group": "existing",
+    "step_scaling": "existing",
+    "scheduled_actions": "existing"
+  }
+}
