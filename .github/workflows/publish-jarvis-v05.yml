@@ -1,0 +1,77 @@
+name: Publish Jarvis v0.5.0
+
+on:
+  push:
+    branches:
+      - jarvis-v0.5.0
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout upload branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Rebuild and verify Jarvis package
+        shell: bash
+        run: |
+          set -euo pipefail
+          parts=(
+            .jarvis-upload/chunk-00
+            .jarvis-upload/chunk-01
+            .jarvis-upload/chunk-02a
+            .jarvis-upload/chunk-02b
+            .jarvis-upload/chunk-03
+            .jarvis-upload/chunk-04
+            .jarvis-upload/chunk-05
+            .jarvis-upload/chunk-06
+            .jarvis-upload/chunk-07
+            .jarvis-upload/chunk-08a
+            .jarvis-upload/chunk-08b
+            .jarvis-upload/chunk-08c
+            .jarvis-upload/chunk-08d
+            .jarvis-upload/chunk-09a
+            .jarvis-upload/chunk-09b
+            .jarvis-upload/chunk-09c
+            .jarvis-upload/chunk-09d
+            .jarvis-upload/chunk-10a
+            .jarvis-upload/chunk-10b
+            .jarvis-upload/chunk-10c
+            .jarvis-upload/chunk-10d
+            .jarvis-upload/chunk-11a
+            .jarvis-upload/chunk-11b
+            .jarvis-upload/chunk-11c
+          )
+          cat "${parts[@]}" | tr -d '[:space:]' | base64 -d > /tmp/jarvis.zip
+          echo '799918177a4ccda80de3db1a33f4cdd6e7e43580cfa6b595621ae53fa21f03f8  /tmp/jarvis.zip' | sha256sum -c -
+          rm -rf /tmp/jarvis-src
+          mkdir -p /tmp/jarvis-src
+          unzip -q /tmp/jarvis.zip -d /tmp/jarvis-src
+          test "$(find /tmp/jarvis-src -type f | wc -l)" -eq 86
+
+      - name: Validate Jarvis v0.5.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m compileall -q /tmp/jarvis-src
+          python -m pip install -q -r /tmp/jarvis-src/requirements.txt -r /tmp/jarvis-src/requirements-dev.txt
+          cd /tmp/jarvis-src
+          python -m pytest -q
+
+      - name: Publish clean source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a /tmp/jarvis-src/. .
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'publish Jarvis v0.5.0 [jarvis-published]'
+          git push origin HEAD:jarvis-v0.5.0
