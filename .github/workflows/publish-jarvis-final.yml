@@ -40,9 +40,9 @@ jobs:
         run: |
           set -euo pipefail
           python -m compileall -q /tmp/jarvis-src
-          python -m pip install -q -r /tmp/jarvis-src/requirements.txt -r /tmp/jarvis-src/requirements-dev.txt
+          python -m pip install -q -r /tmp/jarvis-src/requirements.txt
           cd /tmp/jarvis-src
-          python -m pytest -q
+          python -m unittest discover -s tests -p 'test_*.py'
 
       - name: Preserve release ZIP
         shell: bash
