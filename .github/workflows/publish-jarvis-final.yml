@@ -44,7 +44,15 @@ jobs:
           cd /tmp/jarvis-src
           python -m pytest -q
 
-      - name: Commit clean Jarvis source
+      - name: Preserve release ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/jarvis-src/dist
+          cp /tmp/jarvis.zip /tmp/jarvis-src/dist/jarvis_agent_v0.5.0_context_efficiency.zip
+          echo '799918177a4ccda80de3db1a33f4cdd6e7e43580cfa6b595621ae53fa21f03f8  /tmp/jarvis-src/dist/jarvis_agent_v0.5.0_context_efficiency.zip' | sha256sum -c -
+
+      - name: Commit clean Jarvis source and ZIP
         shell: bash
         run: |
           set -euo pipefail
@@ -53,5 +61,5 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
-          git commit -m 'publish Jarvis v0.5.0'
+          git commit -m 'publish Jarvis v0.5.0 source and release ZIP'
           git push origin HEAD:jarvis-v0.5.0
